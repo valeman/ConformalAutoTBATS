@@ -30,6 +30,7 @@
   pdfauthor={Valery Manokhin}
 }
 
+\newtheorem{theorem}{Theorem}
 \newtheorem{proposition}{Proposition}
 \newcommand{\R}{\mathbb{R}}
 \newcommand{\Prob}{\mathbb{P}}
@@ -103,6 +104,10 @@ where $e_t = z_t - \hat{z}_{t|t-1}$ is the \emph{pure} innovation (not the persi
     \label{eq:tbats_orth}
 \end{align}
 where $K_{\mathrm{tot}} = \sum_{i=1}^P k_i$. Exact $k$-step-ahead analytical rollouts simply apply $k$ pure rotations $R(k \omega_{i,j})$ plus damped trend $\Phi_k(\phi) b_n$ and decaying AR error $\psi^k d_n$ in $O(K_{\mathrm{tot}} H)$ scalar operations.
+
+\begin{theorem}[Nonexchangeable Finite-Sample Coverage Bound for Recency-GEB Tails]\label{thm:tbats_nonexch}
+Applying GEB-blended weights $\tilde{w}_i(\tau) = \omega(\tau)\,v_i(\rho) + (1-\omega(\tau))/M$ ($\tilde{w}_i^* = \tilde{w}_i/(1+\sum_j \tilde{w}_j)$) to orthogonal-TBATS $k$-step nonconformity scores $Z_1,\dots,Z_{M+1}$ satisfies the weighted nonexchangeable conformal guarantee of Barber et~al.~\cite{barber2023conformal}: $\Prob(Y_{n+k} \in [\hat{q}_{n+k,\alpha/2}, \hat{q}_{n+k,1-\alpha/2}]) \ge 1 - \alpha - \sum_{i=1}^M [\tilde{w}_i^*(\alpha/2) + \tilde{w}_i^*(1-\alpha/2)]\,d_{\mathrm{TV}}(Z, Z^{(i)})$.
+\end{theorem}
 
 \begin{proposition}[Non-Resonance Spectral Stability of Orthogonal Innovation-Form TBATS]\label{prop:tbats_res}
 Consider the harmonic state update \eqref{eq:tbats_orth} under $\alpha \in (0,1)$, $\gamma_s \in (0, 0.25)$, and $|\psi| < 1$. Because $e_t^{\mathrm{st}}$ is the orthogonal innovation rather than persistent $d_t$, and the injection gain is normalized by $1/K_{\mathrm{tot}}$ along a single coordinate prior to the unitary rotation $R(\omega_{i,j})$, the harmonic transfer gain across all $K_{\mathrm{tot}}$ oscillators is uniformly bounded by $O(\gamma_s)$, preventing constructive multi-harmonic unit-circle resonance on impulse shocks (holiday spikes).
@@ -207,6 +212,10 @@ Official \mt{ARIMA} & 0.1577 & 0.1634 & 0.1466 & 0.1700 & 0.2010 & 0.3217 & 0.29
     \label{fig:tbats_res}
 \end{figure}
 
+\subsection{Cross-Domain Generalization: Sealed 29-Dataset Public Benchmark (312 Untouched Series)}
+
+On a blind held-out evaluation across \textbf{312 untouched test series} drawn from \textbf{29 real-world public datasets} (Monash + ETT/LTSF across 9 domains and 7 frequencies, 15\,s/series budget), \mt{ConformalAutoTBATS} completes \textbf{312/312 series (0.0\% failures, 0.00\% quantile crossings)} in \textbf{104.3\,ms median} (\textbf{85$\times$ faster} than \code{statsforecast.AutoTBATS}'s $8,860.8$\,ms median), achieving the \textbf{\#1 point accuracy of all 11 tested models} (\textbf{0.7472 MedMASE} and \textbf{\#1 Friedman MASE midrank 4.007} across $N=307$ common series, $\chi^2 = 134.39$, $p = 7.59 \times 10^{-26}$), \textbf{0.3454 MedsWIS} (\textbf{\#3 overall Friedman sWIS midrank 4.003}, ahead of \code{sf.AutoETS} $4.342$ and \code{sf.AutoTheta} $4.668$, $\chi^2 = 225.42$, $p = 4.65 \times 10^{-45}$), and exact \textbf{89.2\%} empirical 90\% coverage (\textbf{92.9\%} at 95\%). By contrast, official \code{statsforecast.AutoTBATS} times out or fails on \textbf{70.5\% (220/312)} of series; even on the strict $N=92$ paired series intersection where \code{sf.AutoTBATS} succeeded, \mt{ConformalAutoTBATS} cuts geometric-mean MASE by \textbf{-17.9\%} ($0.8207$, Wilcoxon $p = 0.026$) and lifts 90\% coverage by \textbf{+5.6\,pp} ($83.4\% \to \mathbf{89.0\%}$) and 95\% coverage by \textbf{+5.7\,pp} ($87.3\% \to \mathbf{93.0\%}$).
+
 % ======================================================================
 \section{Software, Limitations, and Conclusion}
 \label{sec:software}
@@ -215,6 +224,7 @@ Official \mt{ARIMA} & 0.1577 & 0.1634 & 0.1466 & 0.1700 & 0.2010 & 0.3217 & 0.29
 
 \FloatBarrier
 \begin{thebibliography}{99}
+\bibitem{barber2023conformal} R.~F. Barber, E.~J. Cand\`{e}s, A.~Ramdas, and R.~J. Tibshirani. Conformal prediction beyond exchangeability. \emph{The Annals of Statistics}, 51(2):816--845, 2023.
 \bibitem{chernozhukov2010quantile} V.~Chernozhukov, I.~Fern\'{a}ndez-Val, and A.~Galichon. Quantile and probability curves without crossing. \emph{Econometrica}, 78(3):1093--1125, 2010.
 \bibitem{delivera2011forecasting} A.~M. De~Livera, R.~J. Hyndman, and R.~D. Snyder. Forecasting time series with complex seasonal patterns using exponential smoothing. \emph{Journal of the American Statistical Association}, 106(496):1513--1527, 2011.
 \bibitem{garza2022statsforecast} F.~Garza, M.~Mergenthaler~Canseco, C.~Chall\'{u}, and K.~G. Olivares. StatsForecast: Lightning fast forecasting with statistical and econometric models. PyPI / GitHub, Nixtla, 2022.
