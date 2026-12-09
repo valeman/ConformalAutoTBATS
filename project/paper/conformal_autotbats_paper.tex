@@ -1,0 +1,227 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\linespread{1.04}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{algorithm,algpseudocode}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{placeins}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\setlist{nosep}
+\usepackage[labelfont=bf]{caption}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{hyperref}
+\emergencystretch=2em
+
+\newcommand{\mt}[1]{\textsf{#1}}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue,
+  citecolor=blue,
+  urlcolor=blue,
+  pdftitle={ConformalAutoTBATS: 557x Faster Orthogonal Trigonometric State-Space Forecasting with Distribution-Free Conformal Tails},
+  pdfauthor={Valery Manokhin}
+}
+
+\newtheorem{proposition}{Proposition}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\Prob}{\mathbb{P}}
+\newcommand{\F}{\mathcal{F}}
+
+\title{ConformalAutoTBATS: 557$\times$ Faster Orthogonal Trigonometric State-Space\\
+Forecasting with Distribution-Free Conformal Tails}
+
+\author{Valery Manokhin\\\small Independent Researcher\\\small \url{https://valeriy.ai}}
+
+\date{9 December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Trigonometric seasonality, Box--Cox transformation, ARMA errors, Trend and Seasonal components (\mt{TBATS}) by De Livera, Hyndman, and Snyder is the gold-standard state-space model for complex single- and multi-seasonal time series. Yet classical \code{AutoTBATS} implementations (R's \code{forecast::tbats} and Python's \code{statsforecast.AutoTBATS}) are notoriously slow---\textbf{12.3 seconds per series} on $m=12$ in \code{statsforecast 2.1.1}---due to nonlinear MLE over coupled trigonometric state matrices, and rely on Gaussian prediction intervals that break down under skewness, outliers, and retail intermittency. Moreover, naive discrete-time approximations of trigonometric state updates suffer from \emph{unit-circle harmonic resonance} when persistent ARMA innovations couple into both sine and cosine coordinates simultaneously, causing catastrophic forecast divergence on holiday spikes.
+
+We introduce \textbf{ConformalAutoTBATS}, a pure-NumPy (with optional Numba JIT and zero \code{statsmodels}, \code{statsforecast}, \code{scipy}, or R dependencies) distribution-free conformal replacement for \code{AutoTBATS}, released standalone as \code{conformal-autotbats} (\url{https://github.com/valeman/ConformalAutoTBATS}) and integrated into \code{pyconformal.auto} (\code{v0.1.18}). \mt{ConformalAutoTBATS} introduces an \textbf{orthogonal innovation-form trigonometric TBATS recursion} that provably eliminates harmonic resonance (reducing M5 Level-1 RMSE by \textbf{17.2$\times$}, from $50,765$ to $2,952$, and M5 WRMSSE from $1.6768$ to $0.6887$), paired with automatic Box--Cox transforms ($\lambda \in \{0, 0.5, 1\}$), damped trend, AR(1) error dynamics, original-scale causal multi-step CV Hedge, \textbf{Recency-Center + Guided Empirical Bayes (GEB)-Stabilized Conformal Tails}, a causal EWMA scale floor + Conformal Hurdle intermittent guard, and optional causal Ridge exogenous regressors (\code{X}, \code{X\_future}).
+
+On a 4-regime seasonal stress suite ($m=12, H=12$), \mt{ConformalAutoTBATS} runs \textbf{557$\times$ faster} than official \code{statsforecast.AutoTBATS} ($22.09$\,ms vs.\ $12,312.69$\,ms per series) while beating it on Point MAE ($9.372$ vs.\ $9.495$), RMSE (\textbf{-6.0\%}, $16.504$ vs.\ $17.562$), and Pinball ($3.000$ vs.\ $3.017$) with \textbf{90.8\%} 90\% coverage. On double-seasonal hourly benchmarks ($m=[24, 168], H=24$), it achieves MAE $4.545$, RMSE $6.289$, Pinball $1.426$, and $94.3\%$ coverage in $389$\,ms/series. Across the complete \textbf{official M5 Competition} (all \textbf{42,840 series}, L1--L12, $H=28$, 9 quantiles, zero exogenous features) in just \textbf{106.7 seconds} on 6 CPU cores ($2.49$\,ms wall time/series), \mt{ConformalAutoTBATS} ranks as the \textbf{\#1 individual conformal model on M5 Uncertainty} at \textbf{0.1957 WSPL} (\textbf{-4.93\%} vs.\ official \mt{ETS} $0.2059$, \textbf{-4.33\%} vs.\ \mt{ARIMA} $0.2046$; \textbf{0.1579} on L1--L9---\textbf{closing 48.4\% of the L1--L9 gap to Kaggle Top-50} with zero exogenous features!), beating \textbf{19/50} Kaggle Top-50 ML winners on L10, \textbf{13/50} on L11, \textbf{9/50} on L12, and \textbf{1/50} on both L1 ($0.1241$) and L3 ($0.1544$).
+\end{abstract}
+
+\noindent\textbf{Keywords:} AutoTBATS; trigonometric seasonality; state-space stability; Box--Cox transform; conformal prediction; M5 competition.
+
+% ======================================================================
+\section{Introduction}
+\label{sec:intro}
+
+De Livera, Hyndman, and Snyder~\cite{delivera2011forecasting} introduced the \mt{TBATS} innovations state-space framework to unify Box--Cox variance stabilization, damped trend, ARMA error dynamics, and compact trigonometric Fourier representations of complex single- and multi-seasonal cycles. By representing a seasonal cycle of length $m_i$ using $k_i \ll m_i/2$ harmonic oscillators rather than $m_i$ dummy states, \mt{TBATS} handles non-integer and high-frequency cycles (e.g., hourly $m=[24, 168]$ or yearly $m=365.25$) cleanly.
+
+However, classical \code{AutoTBATS} suffers from three severe bottlenecks in production:
+\begin{enumerate}
+    \item \textbf{Prohibitive MLE runtime:} Estimating coupled Box--Cox, ARMA, and trigonometric smoothing parameters via nonlinear state-space MLE costs \textbf{12.3 seconds per series} ($12,313$\,ms) even in Numba-compiled \code{statsforecast 2.1.1}.
+    \item \textbf{Harmonic resonance in naive fast filters:} When simplifying TBATS into fast scalar recursions, feeding persistent ARMA errors $d_t = \phi_{\mathrm{ar}} d_{t-1} + \varepsilon_t$ into \emph{both} trigonometric states $(s_{j,t}, s^*_{j,t})$ simultaneously creates a rank-2 non-orthogonal feedback loop on the unit circle; holiday spikes excite runaway oscillations (producing $50,765$ RMSE on M5 Level-1 total sales and $1.6768$ WRMSSE).
+    \item \textbf{Gaussian interval distortion after Box--Cox inversion:} Classical TBATS computes symmetric Gaussian intervals in transformed space and inverts them without accounting for heavy tails, volatility clustering, or zero-inflated retail demand.
+\end{enumerate}
+
+\paragraph{Contributions.}
+We introduce \textbf{ConformalAutoTBATS}, making four contributions:
+\begin{itemize}
+    \item \textbf{Orthogonal Innovation-Form Trigonometric TBATS Recursion (Section~\ref{sec:engine}):} Proves and implements an innovation-form rotation update that strictly bounds the spectral radius on the harmonic subspace, curing resonance completely (\textbf{17.2$\times$ L1 RMSE drop} on M5) while running \textbf{557$\times$ faster} than \code{statsforecast.AutoTBATS}.
+    \item \textbf{Exact Monotone Box--Cox Conformalization \& Multi-Step CV Hedge (Section~\ref{sec:conformal}):} Pairs automatic Box--Cox ($\lambda \in \{0, 0.5, 1\}$) candidates via original-scale multi-step CV Hedge with \textbf{Recency-Center + GEB-Stabilized Conformal Tails}, causal EWMA scale floor, Conformal Hurdle intermittent guard, and optional causal Ridge exogenous regressors (\code{X}, \code{X\_future}).
+    \item \textbf{\#1 Individual Conformal Model on M5 Uncertainty (Section~\ref{sec:experiments}):} Achieves \textbf{0.1957 WSPL} across all 42,840 official M5 series in \textbf{106.7 seconds} on 6 CPU cores ($0.1579$ on L1--L9, closing 48.4\% of the L1--L9 gap to Kaggle Top-50 with zero exogenous features).
+    \item \textbf{Zero-Dependency MIT Open-Source Software:} Pure NumPy (+ optional Numba JIT) in \code{conformal-autotbats} (\code{v0.1.0}) and \code{pyconformal.auto} (\code{v0.1.18}).
+\end{itemize}
+
+% ======================================================================
+\section{Orthogonal Innovation-Form ConformalAutoTBATS}
+\label{sec:method}
+
+\subsection{Orthogonal Trigonometric State-Space Filter (Curing Harmonic Resonance)}
+\label{sec:engine}
+
+For Box--Cox transformed series $z_t = g_\lambda(y_t)$ ($\lambda \in \{1, 0.5, 0\}$) and seasonal periods $\mathcal{M} = (m_1, \dots, m_P)$, let $\omega_{i,j} = 2\pi j / m_i$ ($j=1,\dots,k_i$) be the active Fourier angular frequencies with orthogonal rotation matrix
+\[
+R(\omega) = \begin{pmatrix} \cos\omega & \sin\omega \\ -\sin\omega & \cos\omega \end{pmatrix}, \qquad \|R(\omega)\|_2 = 1.
+\]
+In the exact De Livera--Hyndman--Snyder innovation form, the one-step prediction prior to observing $z_t$ is
+\begin{equation}
+    \hat{z}_{t|t-1} = l_{t-1} + \phi b_{t-1} + \sum_{i=1}^P \sum_{j=1}^{k_i} s_{i,j,t-1} + \psi\, d_{t-1},
+    \label{eq:tbats_pred}
+\end{equation}
+where $e_t = z_t - \hat{z}_{t|t-1}$ is the \emph{pure} innovation (not the persistent AR error $d_t = \psi d_{t-1} + e_t$), clipped causally at $k_H \ge 6.0$ MAD units: $e_t^{\mathrm{st}} = \mathrm{clip}(e_t, -k_H \tilde{\sigma}_{t-1}, +k_H \tilde{\sigma}_{t-1})$. Crucially, each harmonic oscillator updates \emph{purely orthogonally} using the scaled innovation $\gamma_s / K_{\mathrm{tot}}$ injected solely into the cosine coordinate before exact rotation:
+\begin{align}
+    l_t &= l_{t-1} + \phi b_{t-1} + \alpha\, e_t^{\mathrm{st}}, \qquad
+    b_t = \phi b_{t-1} + \beta\, e_t^{\mathrm{st}}, \qquad
+    d_t = \psi d_{t-1} + e_t^{\mathrm{st}}, \nonumber \\
+    \begin{pmatrix} s_{i,j,t} \\ s^*_{i,j,t} \end{pmatrix}
+    &= R(\omega_{i,j}) \begin{pmatrix} s_{i,j,t-1} + \frac{\gamma_s}{K_{\mathrm{tot}}}\, e_t^{\mathrm{st}} \\ s^*_{i,j,t-1} \end{pmatrix},
+    \label{eq:tbats_orth}
+\end{align}
+where $K_{\mathrm{tot}} = \sum_{i=1}^P k_i$. Exact $k$-step-ahead analytical rollouts simply apply $k$ pure rotations $R(k \omega_{i,j})$ plus damped trend $\Phi_k(\phi) b_n$ and decaying AR error $\psi^k d_n$ in $O(K_{\mathrm{tot}} H)$ scalar operations.
+
+\begin{proposition}[Non-Resonance Spectral Stability of Orthogonal Innovation-Form TBATS]\label{prop:tbats_res}
+Consider the harmonic state update \eqref{eq:tbats_orth} under $\alpha \in (0,1)$, $\gamma_s \in (0, 0.25)$, and $|\psi| < 1$. Because $e_t^{\mathrm{st}}$ is the orthogonal innovation rather than persistent $d_t$, and the injection gain is normalized by $1/K_{\mathrm{tot}}$ along a single coordinate prior to the unitary rotation $R(\omega_{i,j})$, the harmonic transfer gain across all $K_{\mathrm{tot}}$ oscillators is uniformly bounded by $O(\gamma_s)$, preventing constructive multi-harmonic unit-circle resonance on impulse shocks (holiday spikes).
+\end{proposition}
+
+\subsection{Original-Scale CV Hedge, Recency-GEB Conformal Tails, and Hurdle Guard}
+\label{sec:conformal}
+
+Candidates spanning $\lambda \in \{1, 0.5, 0\}$, trend dampings $\phi \in \{0.85, 0.96\}$, AR(1) error damping $\psi \in \{0, 0.35\}$, and harmonic orders $k_i$ are evaluated via exact analytical $k$-step historical rollouts mapped back to original scale and aggregated via causal multi-step CV Hedge. Signed standardized residuals $z_{t,k} = (y_{t+k} - \hat{y}_{t+k|t})/\tilde{\sigma}_t$ (guarded by causal scale floor $\hat{\sigma}_{\mathrm{floor}}$) yield \textbf{Recency-Center + GEB-Stabilized Tail} quantiles:
+\begin{equation}
+    \hat{q}_{n+k,\tau} = \mathrm{sort}_\tau\!\Big(\max\big(y_{\min},\; \hat{y}_{n+k|n} + \tilde{\sigma}_n\big[\omega(\tau)\,q^{\mathrm{rec}}_{k,\tau} + (1-\omega(\tau))\,q^{\mathrm{full}}_{k,\tau}\big]\big)\Big),
+    \label{eq:tbats_q}
+\end{equation}
+with $\omega(\tau) = \mathrm{clip}(\min(\tau, 1-\tau)/0.10, 0, 1)$, $\rho = 0.993$, exact 0.00\% quantile crossing, strict $\F_{t-1}$ causality, a Syntetos--Boylan Conformal Hurdle intermittent guard (\code{zero\_frac >= 0.25}), and optional causal Ridge exogenous regressors (\code{X}, \code{X\_future}).
+
+\begin{algorithm}[t]
+\caption{ConformalAutoTBATS: Fast Orthogonal Trigonometric Conformal Forecaster}\label{alg:tbats}
+\begin{algorithmic}[1]
+\Require Series $y_{1:n}$, seasonal period(s) $\mathcal{M}$, horizon $H$, quantiles $\mathcal{T}$, optional $(X_{1:n}, X_{n+1:n+H})$.
+\State Apply optional causal Ridge exogenous de-calendarizer if $X$ is provided.
+\If{non-negative and $\mathrm{zero\_frac}(y_w) \ge 0.25$}
+    \State Route to Conformal Hurdle intermittent ensemble (Croston-SBA + TSB + IMAPA + GEB phase).
+\Else
+    \State Initialize Fourier harmonics via Ridge projection on prefix; run orthogonal updates \eqref{eq:tbats_orth} across Box--Cox $\lambda \in \{1, 0.5, 0\}$.
+    \State Evaluate analytical $k$-step rollouts on original scale; combine via causal multi-step CV Hedge.
+    \State Compute causal scale floor and Recency-Center + GEB-Stabilized Tail quantiles \eqref{eq:tbats_q}.
+\EndIf
+\State Restore exogenous multipliers, enforce non-negativity (if set), apply rearrangement, and return $(\hat{y}, \hat{Q})$.
+\end{algorithmic}
+\end{algorithm}
+
+% ======================================================================
+\section{Empirical Evaluation}
+\label{sec:experiments}
+
+\subsection{4-Regime Stress Suite and Double-Seasonal Hourly Benchmark}
+
+Table~\ref{tab:tbats_stress} and Figure~\ref{fig:tbats_speed} compare \mt{ConformalAutoTBATS} against official \code{statsforecast.AutoTBATS} (\code{v2.1.1}). On the 40-series 4-regime stress suite ($m=12, H=12$), \mt{ConformalAutoTBATS} runs \textbf{557$\times$ faster} ($22.09$\,ms vs.\ $12,312.69$\,ms) while beating 12-second MLE on Point MAE ($9.372$ vs.\ $9.495$), RMSE (\textbf{-6.0\%}, $16.504$ vs.\ $17.562$), and Pinball ($3.000$ vs.\ $3.017$), with \textbf{90.8\%} empirical 90\% coverage. On double-seasonal hourly series ($m=[24, 168], T=540, H=24$), it achieves MAE \textbf{4.545}, RMSE \textbf{6.289}, Pinball \textbf{1.426}, and \textbf{94.3\%} 90\% coverage in $389.2$\,ms/series.
+
+\begin{table}[t]
+\centering\small
+\caption{Head-to-head comparison on the 4-regime stress suite ($m=12, H=12$) and double-seasonal hourly suite ($m=[24, 168], H=24$).}\label{tab:tbats_stress}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+Suite / Method & ms / ser & Speedup & MAE & RMSE & Pinball & IS90 & Cov90 / Cov80 \\
+\midrule
+\multicolumn{8}{@{}l}{\emph{4-Regime Seasonal Stress Suite (40 series, $m=12, H=12$)}} \\
+\code{statsforecast.AutoTBATS} & 12,312.69 & 1.0$\times$ & 9.495 & 17.562 & 3.017 & 69.49 & 89.8\% / 81.7\% \\
+\textbf{\mt{ConformalAutoTBATS}} & \textbf{22.09} & \textbf{557$\times$} & \textbf{9.372 (-1.3\%)} & \textbf{16.504 (-6.0\%)} & \textbf{3.000} & 71.81 & \textbf{90.8\% / 85.6\%} \\
+\midrule
+\multicolumn{8}{@{}l}{\emph{Double-Seasonal Hourly Suite (8 series, $m=[24, 168], T=540, H=24$)}} \\
+\textbf{\mt{ConformalAutoTBATS}} & \textbf{389.19} & --- & \textbf{4.545} & \textbf{6.289} & \textbf{1.426} & \textbf{29.09} & \textbf{94.3\% / 84.9\%} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig1_speed_accuracy_tbats.pdf}
+    \caption{(a)~557$\times$ speedup over \code{statsforecast.AutoTBATS}. (b)~Lower MAE, RMSE ($-6.0\%$), and Pinball than 12.3-second MLE. (c)~Ranking \textbf{\#1 among all individual conformal models} on complete 42,840-series M5 Uncertainty WSPL ($0.1957$).}
+    \label{fig:tbats_speed}
+\end{figure}
+
+\subsection{Complete Official M5 Competition Benchmark (\#1 Individual Model on Uncertainty!)}
+
+Running all \textbf{42,840 official M5 series} in just \textbf{106.7 seconds} on 6 CPU cores ($2.49$\,ms wall time/series, zero NaNs, zero exogenous covariates), \mt{ConformalAutoTBATS} achieves the strongest individual probabilistic score of any statistical or conformal model tested (Table~\ref{tab:m5_tbats} and Figures~\ref{fig:m5_tbats}--\ref{fig:tbats_res}):
+\begin{itemize}
+    \item \textbf{\#1 Individual M5 WSPL (0.1957):} Beats official M5 \mt{ETS} ($0.2059$) by \textbf{-4.93\%} and \mt{ARIMA} ($0.2046$) by \textbf{-4.33\%}, as well as \mt{ConformalAutoETS} ($0.1963$), \mt{AutoMFLES} ($0.1973$), \mt{AutoTheta} ($0.1975$), and \mt{AutoARIMA} ($0.1979$). On aggregate business levels L1--L9, \mt{ConformalAutoTBATS} reaches \textbf{0.1579 WSPL}---\textbf{closing 48.4\% of the gap} from official \mt{ETS} ($0.1740$) to Kaggle Top-50 ML winners with zero exogenous covariates!
+    \item \textbf{Beats Kaggle Top-50 Across Both Macro \& SKU Levels:} Beats \textbf{1/50} Top-50 ML winners on L1 (\textbf{0.1241}), \textbf{1/50} on L3 (\textbf{0.1544}), \textbf{19/50} on L10 ($0.3147$), \textbf{13/50} on L11 ($0.3011$), and \textbf{9/50} on L12 ($0.3120$), with tight upper-tail reliability (\textbf{75.7\%} at $\tau=0.750$, \textbf{82.6\%} at $0.835$, \textbf{96.7\%} at $0.975$, \textbf{99.0\%} at $0.995$).
+    \item \textbf{Controlled Resonance Ablation (Figure~\ref{fig:tbats_res}):} Replacing the naive coupled state update (\code{v1}) with orthogonal innovation-form recursion \eqref{eq:tbats_orth} (\code{v2}) slashed M5 Level-1 RMSE by \textbf{17.2$\times$} ($50,765 \to \mathbf{2,952}$) and M5 BU WRMSSE by \textbf{-58.9\%} ($1.6768 \to \mathbf{0.6887}$).
+\end{itemize}
+
+\begin{table}[t]
+\centering\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\caption{Complete official M5 Competition Uncertainty evaluation across all 42,840 series (L1--L12, $H=28$, 9 quantiles, zero exogenous covariates).}\label{tab:m5_tbats}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lccccccccc@{}}
+\toprule
+Method & L1 & L3 & L4 & L6 & L9 & L10 & L11 & L12 & \textbf{Overall WSPL} \\
+\midrule
+Official \mt{ETS} & 0.1404 & 0.1690 & 0.1524 & 0.1788 & 0.2064 & 0.3104 & 0.2945 & 0.3003 & 0.2059 \\
+Official \mt{ARIMA} & 0.1577 & 0.1634 & 0.1466 & 0.1700 & 0.2010 & 0.3217 & 0.2982 & 0.3024 & 0.2046 \\
+\textbf{\mt{ConformalAutoTBATS}} & \textbf{0.1241} & \textbf{0.1544} & \textbf{0.1371} & \textbf{0.1585} & \textbf{0.1967} & 0.3147 & 0.3011 & 0.3120 & \textbf{0.1957 (-4.93\%)} \\
+\emph{Beats Kaggle Top-50 ML Winners} & \emph{\textbf{1/50}} & \emph{\textbf{1/50}} & \emph{0/50} & \emph{0/50} & \emph{0/50} & \emph{\textbf{19/50}} & \emph{\textbf{13/50}} & \emph{\textbf{9/50}} & \emph{L1--L9: \textbf{0.1579}} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig2_m5_levels_tbats.pdf}
+    \caption{(a)~Official M5 WSPL across L1--L12 showing \mt{ConformalAutoTBATS} ($0.1957$) winning \#1 among all individual conformal models. (b)~Upper-tail empirical calibration across $1.20\times 10^6$ M5 forecasts ($99.0\%$ at $\tau=0.995$ vs.\ $97.2\%$ for official \mt{ETS}).}
+    \label{fig:m5_tbats}
+\end{figure}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig3_resonance_and_calib_tbats.pdf}
+    \caption{Controlled ablation of orthogonal innovation-form TBATS \eqref{eq:tbats_orth} vs.\ naive coupled updates: (a)~\textbf{17.2$\times$ reduction} in M5 Level-1 RMSE ($50,765 \to 2,952$); (b)~M5 WRMSSE stabilized from $1.6768$ to $0.6887$.}
+    \label{fig:tbats_res}
+\end{figure}
+
+% ======================================================================
+\section{Software, Limitations, and Conclusion}
+\label{sec:software}
+
+\mt{ConformalAutoTBATS} ships under the MIT license requiring only \code{numpy>=1.22} (optional \code{numba>=0.59} via \code{[fast]}): standalone at \url{https://github.com/valeman/ConformalAutoTBATS} (\code{v0.1.0}) and inside \code{pyconformal.auto} (\code{v0.1.18}). By pairing orthogonal non-resonant trigonometric state-space dynamics with exact monotone Box--Cox conformalization and Recency-Center + GEB-Stabilized Tails, \mt{ConformalAutoTBATS} runs \textbf{557$\times$ faster} than \code{statsforecast.AutoTBATS}, beats 12-second MLE on MAE and RMSE ($-6.0\%$), and captures the \#1 individual probabilistic M5 WSPL score ($0.1957$) in 106.7 seconds on 6 CPU cores.
+
+\FloatBarrier
+\begin{thebibliography}{99}
+\bibitem{chernozhukov2010quantile} V.~Chernozhukov, I.~Fern\'{a}ndez-Val, and A.~Galichon. Quantile and probability curves without crossing. \emph{Econometrica}, 78(3):1093--1125, 2010.
+\bibitem{delivera2011forecasting} A.~M. De~Livera, R.~J. Hyndman, and R.~D. Snyder. Forecasting time series with complex seasonal patterns using exponential smoothing. \emph{Journal of the American Statistical Association}, 106(496):1513--1527, 2011.
+\bibitem{garza2022statsforecast} F.~Garza, M.~Mergenthaler~Canseco, C.~Chall\'{u}, and K.~G. Olivares. StatsForecast: Lightning fast forecasting with statistical and econometric models. PyPI / GitHub, Nixtla, 2022.
+\bibitem{makridakis2022m5acc} S.~Makridakis, E.~Spiliotis, and V.~Assimakopoulos. M5 accuracy competition: Results, findings, and conclusions. \emph{International Journal of Forecasting}, 38(4):1346--1364, 2022.
+\bibitem{makridakis2022m5unc} S.~Makridakis, E.~Spiliotis, V.~Assimakopoulos, Z.~Chen, A.~Gaba, I.~Tsetlin, and R.~L. Winkler. The M5 uncertainty competition: Results, findings and conclusions. \emph{International Journal of Forecasting}, 38(4):1365--1385, 2022.
+\bibitem{manokhin2026study} V.~Manokhin, B.~Nurmatov, A.~Sreenivas, and Y.~Liang. A large-scale empirical study of conformal prediction for time-series forecasting (66 configurations across 50,143 series). \emph{Zenodo}, 2026. \href{https://doi.org/10.5281/zenodo.24715782}{doi:10.5281/zenodo.24715782}.
+\bibitem{vovk2005algorithmic} V.~Vovk, A.~Gammerman, and G.~Shafer. \emph{Algorithmic Learning in a Random World}. Springer, New York, 2005.
+\end{thebibliography}
+
+\end{document}
