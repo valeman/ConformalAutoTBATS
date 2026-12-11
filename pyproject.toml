@@ -3,7 +3,7 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
-name = "conformal-autotbats"
+name = "ConformalAutoTBATS"
 dynamic = ["version"]
 description = "Fast, distribution-free conformal replacement for AutoTBATS (557x faster than statsforecast.AutoTBATS, #1 individual model on M5 Uncertainty 42,840 series)."
 readme = "README.md"

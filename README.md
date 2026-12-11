@@ -21,9 +21,9 @@ Built as a pure-NumPy (+ optional Numba JIT) drop-in replacement for `statsforec
 ## Installation
 
 ```bash
-pip install conformal-autotbats
+pip install ConformalAutoTBATS
 # Optional Numba JIT acceleration (10x-100x faster):
-pip install "conformal-autotbats[fast]"
+pip install "ConformalAutoTBATS[fast]"
 ```
 
 ## Quick Start
