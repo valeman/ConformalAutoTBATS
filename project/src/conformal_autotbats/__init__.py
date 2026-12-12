@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 from conformal_autotbats._base import ForecastResult, UnivariateResult
 from conformal_autotbats._core import ConformalAutoTBATS
